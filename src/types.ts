@@ -108,6 +108,18 @@ export interface HFModelItem {
 	 * Defaults to `true`. Set to `false` for upstream providers that reject `cache_control`.
 	 */
 	cache_control?: boolean;
+
+	/**
+	 * XML tag names (without angle brackets) used to detect XML-formatted tool calls
+	 * in the model's text response (e.g. ["tool_call", "tool_call"]).
+	 *
+	 * When a non-empty list is configured and the response text starts with one of the
+	 * configured opening tags (e.g. `<tool_call>`) and ends with the matching closing tag
+	 * (e.g. `</tool_call>`), the text response is discarded and the request is re-sent
+	 * (up to `oaicopilot.xmlToolCallRetry` times, default 1).
+	 * When unset or empty, XML tool-call responses are displayed as plain text (default behavior).
+	 */
+	xmlToolCallTags?: string[];
 }
 
 /**

@@ -13,6 +13,20 @@ import { tryParseJSONObject } from "./utils";
 import { logger } from "./logger";
 import { VersionManager } from "./versionManager";
 
+/**
+ * Marker included in the error message thrown when a full-response XML tool call
+ * is detected in the text stream and the request should be re-sent.
+ */
+export const XML_TOOL_CALL_DETECTED = "XML_TOOL_CALL_DETECTED";
+
+/**
+ * Type guard: whether the given error signals an XML tool-call re-request.
+ * @param err Unknown error value.
+ */
+export function isXmlToolCallDetectedError(err: unknown): boolean {
+	return err instanceof Error && err.message.includes(XML_TOOL_CALL_DETECTED);
+}
+
 export abstract class CommonApi<TMessage, TRequestBody> {
 	/** Buffer for assembling streamed tool calls by index. */
 	protected _toolCallBuffers: Map<number, { id?: string; name?: string; args: string }> = new Map<
@@ -38,6 +52,20 @@ export abstract class CommonApi<TMessage, TRequestBody> {
 	// XML think block parsing state
 	protected _xmlThinkActive = false;
 	protected _xmlThinkDetectionAttempted = false;
+
+	// XML tool-call detection gate state (per-model `xmlToolCallTags` config)
+	/** Configured XML tag names to detect (empty = gate disabled). */
+	protected _xmlToolCallTags: string[] = [];
+	/** Whether buffered text was confirmed as an XML tool-call response (buffering mode). */
+	protected _xmlToolCallBuffering = false;
+	/** Whether the gate has been resolved (pass-through or detected), disabling further gating. */
+	protected _xmlToolCallGateResolved = false;
+	/** The configured tag whose opening tag was detected at the response start. */
+	protected _xmlToolCallMatchedTag: string | null = null;
+	/** Accumulated assistant text while the gate is undecided or buffering. */
+	protected _xmlToolCallTextBuffer = "";
+	/** Whether any tool call parts were emitted during this response. */
+	protected _toolCallPartsEmitted = false;
 
 	// Thinking content state management
 	protected _currentThinkingId: string | null = null;
@@ -137,6 +165,7 @@ export abstract class CommonApi<TMessage, TRequestBody> {
 		let parameters = canParse.value;
 		parameters = this.adjustReadFileParameters(buf.name, parameters);
 		progress.report(new LanguageModelToolCallPart(id, buf.name, parameters));
+		this._toolCallPartsEmitted = true;
 		this._toolCallBuffers.delete(index);
 		this._completedToolCallIndices.add(index);
 	}
@@ -173,6 +202,7 @@ export abstract class CommonApi<TMessage, TRequestBody> {
 			let parameters = parsed.value;
 			parameters = this.adjustReadFileParameters(name, parameters);
 			progress.report(new LanguageModelToolCallPart(id, name, parameters));
+			this._toolCallPartsEmitted = true;
 			this._toolCallBuffers.delete(idx);
 			this._completedToolCallIndices.add(idx);
 		}
@@ -312,6 +342,153 @@ export abstract class CommonApi<TMessage, TRequestBody> {
 		}
 
 		return headers;
+	}
+
+	/**
+	 * Mark that tool call parts have been emitted for this response (used by the XML tool-call gate).
+	 * Call from API implementations that report LanguageModelToolCallPart directly (Ollama, Gemini).
+	 */
+	protected markToolCallPartsEmitted(): void {
+		this._toolCallPartsEmitted = true;
+	}
+
+	/**
+	 * Configure the per-model XML tool-call detection tags.
+	 * When a non-empty list is set, responses that start with a configured opening tag
+	 * and end with the matching closing tag trigger a re-request instead of being displayed.
+	 * @param tags The configured tag names (without angle brackets), or undefined to disable.
+	 */
+	public setXmlToolCallTags(tags: string[] | undefined): void {
+		this._xmlToolCallTags = (tags ?? []).map((t) => (t ?? "").trim()).filter((t) => t.length > 0);
+	}
+
+	/** Escape a string for safe use inside a RegExp. */
+	private escapeRegExp(text: string): string {
+		return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	}
+
+	/**
+	 * Single entry point for streaming assistant text. When XML tool-call tags are configured,
+	 * text is buffered (instead of being streamed) until it can be decided whether the whole
+	 * response is an XML tool call. Otherwise behaves like emitAssistantTextDirect().
+	 * @param text The streamed text chunk.
+	 * @param progress Progress reporter for parts.
+	 */
+	protected emitAssistantText(input: string, progress: Progress<LanguageModelResponsePart2>): void {
+		if (!input) {
+			return;
+		}
+		if (this._xmlToolCallTags.length === 0 || this._xmlToolCallGateResolved) {
+			this.emitAssistantTextDirect(input, progress);
+			return;
+		}
+
+		this._xmlToolCallTextBuffer += input;
+		this._hasEmittedAssistantText = true;
+		this._hasEmittedText = true;
+
+		// Already confirmed as an XML tool-call response: keep buffering until stream end.
+		if (this._xmlToolCallBuffering) {
+			return;
+		}
+
+		const trimmed = this._xmlToolCallTextBuffer.replace(/^\s+/, "");
+
+		// Check whether the (whitespace-trimmed) response starts with a configured opening tag.
+		for (const tag of this._xmlToolCallTags) {
+			const re = new RegExp(`^<\\s*${this.escapeRegExp(tag)}(?:[\\s>]|$)`, "i");
+			if (re.test(trimmed)) {
+				this._xmlToolCallBuffering = true;
+				this._xmlToolCallMatchedTag = tag;
+				return;
+			}
+		}
+
+		// Still undecided when the buffer is only whitespace and/or a partial tag prefix split
+		// across chunks (e.g. "<", "<too"). Keep buffering in that case.
+		if (trimmed.length === 0) {
+			return;
+		}
+		const partial = /^<\s*([A-Za-z0-9_.:-]*)$/.exec(trimmed);
+		if (partial) {
+			const prefix = partial[1].toLowerCase();
+			if (this._xmlToolCallTags.some((tag) => tag.toLowerCase().startsWith(prefix))) {
+				return;
+			}
+		}
+
+		// Response does not start with a configured tag: flush everything as regular text.
+		this.flushXmlToolCallBuffer(progress);
+	}
+
+	/**
+	 * Flush the XML tool-call text buffer as regular text and resolve the gate.
+	 * @param progress Progress reporter for parts.
+	 */
+	protected flushXmlToolCallBuffer(progress: Progress<LanguageModelResponsePart2>): void {
+		this._xmlToolCallGateResolved = true;
+		this._xmlToolCallBuffering = false;
+		this._xmlToolCallMatchedTag = null;
+		const text = this._xmlToolCallTextBuffer;
+		this._xmlToolCallTextBuffer = "";
+		if (text) {
+			this.emitAssistantTextDirect(text, progress);
+		}
+	}
+
+	/**
+	 * Finalize the XML tool-call gate at end of stream. When the buffered response started with
+	 * a configured opening tag and ends with the matching closing tag (and no structured tool
+	 * calls were emitted), throws an error tagged with XML_TOOL_CALL_DETECTED to trigger a re-request.
+	 * Otherwise flushes the buffered text as regular text.
+	 * @param progress Progress reporter for parts.
+	 */
+	protected finalizeXmlToolCallGate(progress: Progress<LanguageModelResponsePart2>): void {
+		if (this._xmlToolCallTags.length === 0 || this._xmlToolCallGateResolved) {
+			return;
+		}
+		const text = this._xmlToolCallTextBuffer;
+		const tag = this._xmlToolCallMatchedTag;
+		const closed =
+			this._xmlToolCallBuffering &&
+			tag !== null &&
+			text.trim().toLowerCase().endsWith(`</${tag.toLowerCase()}>`);
+
+		if (closed && !this._toolCallPartsEmitted) {
+			this._xmlToolCallTextBuffer = "";
+			this._xmlToolCallBuffering = false;
+			this._xmlToolCallGateResolved = true;
+			logger.info("xmlToolCall.detected", { modelId: this._modelId, tag });
+			throw new Error(`${XML_TOOL_CALL_DETECTED}: ${tag}`);
+		}
+
+		// Not a complete XML tool-call response (or tool calls were emitted): display as text.
+		this.flushXmlToolCallBuffer(progress);
+	}
+
+	/**
+	 * Emit assistant text through the existing XML think-block / text path (no gate).
+	 * @param input The text to emit.
+	 * @param progress Progress reporter for parts.
+	 */
+	protected emitAssistantTextDirect(input: string, progress: Progress<LanguageModelResponsePart2>): void {
+		if (!input) {
+			return;
+		}
+		// Process XML think blocks or text content (mutually exclusive)
+		const xmlRes = this.processXmlThinkBlocks(input, progress);
+		if (xmlRes.emittedAny) {
+			return;
+		}
+		// If there's an active thinking sequence, end it first
+		this.reportEndThinking(progress);
+
+		// Only process text content if no XML think blocks were emitted
+		const res = this.processTextContent(input, progress);
+		if (res.emittedAny) {
+			this._hasEmittedAssistantText = true;
+			this._hasEmittedText = true;
+		}
 	}
 
 	/**

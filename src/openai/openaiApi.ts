@@ -330,6 +330,8 @@ export class OpenaiApi extends CommonApi<OpenAIChatMessage, Record<string, unkno
 					}
 				}
 			}
+			// Resolve the XML tool-call gate at end of stream (may throw for re-request).
+			this.finalizeXmlToolCallGate(progress);
 			logger.debug("openai.stream.done", { modelId });
 		} catch (e) {
 			console.error("[OpenAI Provider] Streaming response error:", e);
@@ -420,23 +422,8 @@ export class OpenaiApi extends CommonApi<OpenAIChatMessage, Record<string, unkno
 		}
 
 		if (deltaObj?.content) {
-			const content = String(deltaObj.content);
-
-			// Process XML think blocks or text content (mutually exclusive)
-			const xmlRes = this.processXmlThinkBlocks(content, progress);
-			if (xmlRes.emittedAny) {
-				emitted = true;
-			} else {
-				// If there's an active thinking sequence, end it first
-				this.reportEndThinking(progress);
-
-				// Only process text content if no XML think blocks were emitted
-				const res = this.processTextContent(content, progress);
-				if (res.emittedAny) {
-					this._hasEmittedAssistantText = true;
-					emitted = true;
-				}
-			}
+			// Route text through the shared gate (XML think blocks / text fallback handled inside).
+			this.emitAssistantText(String(deltaObj.content), progress);
 		}
 
 		if (deltaObj?.tool_calls) {

@@ -467,6 +467,8 @@ export class AnthropicApi extends CommonApi<AnthropicMessage, AnthropicRequestBo
 					}
 				}
 			}
+			// Resolve the XML tool-call gate at end of stream (may throw for re-request).
+			this.finalizeXmlToolCallGate(progress);
 			logger.debug("anthropic.stream.done", { modelId });
 		} catch (e) {
 			console.error("[Anthropic Provider] Streaming response error:", e);
@@ -557,10 +559,9 @@ export class AnthropicApi extends CommonApi<AnthropicMessage, AnthropicRequestBo
 				// The text content will come via content_block_delta events
 			}
 		} else if (chunk.type === "content_block_delta" && chunk.delta) {
-			if (chunk.delta.type === "text_delta" && chunk.delta.text) {
-				// Emit text content
-				progress.report(new vscode.LanguageModelTextPart(chunk.delta.text));
-				this._hasEmittedAssistantText = true;
+				if (chunk.delta.type === "text_delta" && chunk.delta.text) {
+				// Emit text content through the shared XML tool-call gate
+				this.emitAssistantText(chunk.delta.text, progress);
 			} else if (chunk.delta.type === "thinking_delta" && chunk.delta.thinking) {
 				// Buffer thinking content
 				this.bufferThinkingContent(chunk.delta.thinking, progress);

@@ -40,6 +40,7 @@ const modelFamilyInput = document.getElementById("modelFamily");
 const modelContextLengthInput = document.getElementById("modelContextLength");
 const modelMaxTokensInput = document.getElementById("modelMaxTokens");
 const modelVisionInput = document.getElementById("modelVision");
+const modelXmlToolCallTagsInput = document.getElementById("modelXmlToolCallTags");
 const modelApiModeInput = document.getElementById("modelApiMode");
 const modelTemperatureInput = document.getElementById("modelTemperature");
 const modelTopPInput = document.getElementById("modelTopP");
@@ -455,7 +456,7 @@ function renderProviders() {
 function renderModels() {
 	const models = state.models.filter((m) => !m.id.startsWith("__provider__")).sort((a, b) => a.id.localeCompare(b.id));
 	if (!models.length) {
-		modelTableBody.innerHTML = '<tr><td colspan="11" class="no-data">No models</td></tr>';
+		modelTableBody.innerHTML = '<tr><td colspan="12" class="no-data">No models</td></tr>';
 		return;
 	}
 
@@ -470,6 +471,7 @@ function renderModels() {
 				<td>${model.context_length || ""}</td>
 				<td>${model.max_tokens || model.max_completion_tokens || ""}</td>
 				<td>${model.vision ? "True" : ""}</td>
+				<td>${(model.xmlToolCallTags || []).join(", ")}</td>
 				<td>${model.temperature !== undefined && model.temperature !== null ? model.temperature : ""}</td>
 				<td>${model.top_p !== undefined && model.top_p !== null ? model.top_p : ""}</td>
 				<td>${model.delay || ""}</td>
@@ -546,6 +548,7 @@ function resetModelForm() {
 	modelTemperatureInput.value = 0;
 	modelTopPInput.value = "";
 	modelDelayInput.value = "";
+	modelXmlToolCallTagsInput.value = "";
 	modelTopKInput.value = "";
 	modelMinPInput.value = "";
 	modelFrequencyPenaltyInput.value = "";
@@ -594,6 +597,12 @@ function collectModelFormData() {
 		temperature: modelTemperatureInput.value !== "" ? parseFloat(modelTemperatureInput.value) : undefined,
 		top_p: modelTopPInput.value !== "" ? parseFloat(modelTopPInput.value) : undefined,
 		delay: modelDelayInput.value ? parseInt(modelDelayInput.value) : undefined,
+		xmlToolCallTags: modelXmlToolCallTagsInput.value.trim()
+			? modelXmlToolCallTagsInput
+					.value.split(",")
+					.map((t) => t.trim())
+					.filter((t) => t.length > 0)
+			: undefined,
 		top_k: modelTopKInput.value ? parseInt(modelTopKInput.value) : undefined,
 		min_p: modelMinPInput.value !== "" ? parseFloat(modelMinPInput.value) : undefined,
 		frequency_penalty:
@@ -903,6 +912,7 @@ function populateModelForm(model) {
 	modelTemperatureInput.value = model.temperature !== undefined && model.temperature !== null ? model.temperature : "";
 	modelTopPInput.value = model.top_p !== undefined && model.top_p !== null ? model.top_p : "";
 	modelDelayInput.value = model.delay || "";
+	modelXmlToolCallTagsInput.value = (model.xmlToolCallTags || []).join(", ");
 	modelTopKInput.value = model.top_k || "";
 	modelMinPInput.value = model.min_p || "";
 	modelFrequencyPenaltyInput.value = model.frequency_penalty || "";

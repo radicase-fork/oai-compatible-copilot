@@ -150,6 +150,7 @@
 							<th>Context Length</th>
 							<th>Max Tokens</th>
 							<th>Supports Vision</th>
+							<th>XML Tool Call Tags</th>
 							<th>Temperature</th>
 							<th>TopP</th>
 							<th>Delay (ms)</th>
@@ -268,6 +269,15 @@
 							<label for="modelDelay">Delay (ms)</label>
 							<div class="field-description">Model-specific delay in milliseconds between consecutive requests.</div>
 							<input id="modelDelay" type="number" class="model-input" placeholder="0" min="0" />
+						</div>
+						<div class="field">
+							<label for="modelXmlToolCallTags">XML Tool Call Tags</label>
+							<div class="field-description">
+								XML tag names (without angle brackets) to detect XML-formatted tool calls in text responses, separated
+								by commas (e.g. 'tool_call'). When the response starts with the opening tag (e.g. &lt;tool_call&gt;) and
+								ends with the closing tag (e.g. &lt;/tool_call&gt;), the request is re-sent instead of displayed.
+							</div>
+							<input id="modelXmlToolCallTags" type="text" class="model-input" placeholder="e.g., tool_call" />
 						</div>
 					</div>
 					<!-- Advanced Settings Section -->

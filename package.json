@@ -361,6 +361,13 @@
 								"type": "boolean",
 								"default": true,
 								"description": "Enable Anthropic prompt-caching breakpoints (apiMode='anthropic' only). When true, attaches cache_control={type:'ephemeral'} to the system prompt and the last tool definition, and forwards any in-message cache_control markers emitted by Copilot. Set to false for upstream providers that reject the cache_control field."
+							},
+							"xmlToolCallTags": {
+								"type": "array",
+								"items": {
+									"type": "string"
+								},
+								"description": "XML tag names (without angle brackets, e.g. ['tool_call']) to detect XML-formatted tool calls in text responses for this model. When the response text starts with an opening tag (e.g. <tool_call>) and ends with the matching closing tag (e.g. </tool_call>), the response is re-requested instead of being displayed. The number of re-requests is controlled globally by oaicopilot.xmlToolCallRetry."
 							}
 						},
 						"required": [
@@ -427,6 +434,12 @@
 					"default": 0,
 					"minimum": 0,
 					"description": "Fixed delay in milliseconds between consecutive requests. Default is 0 (no delay)."
+				},
+				"oaicopilot.xmlToolCallRetry": {
+					"type": "number",
+					"default": 1,
+					"minimum": 0,
+					"description": "Maximum number of times a request is re-sent when the model returns an XML-formatted tool call as plain text (response text starts with a configured opening tag such as <tool_call> and ends with the matching closing tag such as </tool_call>). Only applies to models with a non-empty 'xmlToolCallTags' setting. Default is 1. Set to 0 to disable re-requests."
 				},
 				"oaicopilot.commitLanguage": {
 					"type": "string",

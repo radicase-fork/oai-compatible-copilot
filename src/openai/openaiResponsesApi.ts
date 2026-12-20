@@ -347,6 +347,8 @@ export class OpenaiResponsesApi extends CommonApi<ResponsesInputItem, Record<str
 					}
 				}
 			}
+			// Resolve the XML tool-call gate at end of stream (may throw for re-request).
+			this.finalizeXmlToolCallGate(progress);
 			logger.debug("responses.stream.done", { modelId, responseId: this._responseId ?? "" });
 		} catch (e) {
 			console.error("[OpenAI-Responses Provider] Streaming response error:", e);
@@ -403,19 +405,8 @@ export class OpenaiResponsesApi extends CommonApi<ResponsesInputItem, Record<str
 		if (!text) {
 			return;
 		}
-		// Process XML think blocks or text content (mutually exclusive)
-		const xmlRes = this.processXmlThinkBlocks(text, progress);
-		if (!xmlRes.emittedAny) {
-			// If there's an active thinking sequence, end it first
-			this.reportEndThinking(progress);
-
-			// Only process text content if no XML think blocks were emitted
-			const res = this.processTextContent(text, progress);
-			if (res.emittedAny) {
-				this._hasEmittedAssistantText = true;
-				this._hasEmittedText = true;
-			}
-		}
+		// Route text through the shared gate (XML think blocks / text fallback handled inside).
+		this.emitAssistantText(text, progress);
 	}
 
 	private async processEvent(

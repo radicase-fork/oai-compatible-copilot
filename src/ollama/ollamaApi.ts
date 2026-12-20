@@ -223,6 +223,8 @@ export class OllamaApi extends CommonApi<OllamaMessage, OllamaRequestBody> {
 					}
 				}
 			}
+			// Resolve the XML tool-call gate at end of stream (may throw for re-request).
+			this.finalizeXmlToolCallGate(progress);
 			logger.debug("ollama.stream.done", { modelId });
 		} catch (e) {
 			console.error("[Ollama Provider] Streaming response error:", e);
@@ -266,6 +268,7 @@ export class OllamaApi extends CommonApi<OllamaMessage, OllamaRequestBody> {
 				const id = `ollama_tc_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 				progress.report(new vscode.LanguageModelToolCallPart(id, tc.function.name, tc.function.arguments));
 			}
+			this.markToolCallPartsEmitted();
 		}
 
 		// Process regular content
@@ -273,8 +276,8 @@ export class OllamaApi extends CommonApi<OllamaMessage, OllamaRequestBody> {
 			// If we have thinking content and now receiving regular content, end thinking first
 			this.reportEndThinking(progress);
 
-			// Emit text content
-			progress.report(new vscode.LanguageModelTextPart(message.content));
+			// Emit text content through the shared XML tool-call gate
+			this.emitAssistantText(message.content, progress);
 		}
 	}
 

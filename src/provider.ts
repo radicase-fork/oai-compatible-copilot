@@ -25,7 +25,7 @@ import { AnthropicApi } from "./anthropic/anthropicApi";
 import { AnthropicRequestBody } from "./anthropic/anthropicTypes";
 import { GeminiApi, buildGeminiGenerateContentUrl, type GeminiToolCallMeta } from "./gemini/geminiApi";
 import type { GeminiGenerateContentRequest } from "./gemini/geminiTypes";
-import { CommonApi } from "./commonApi";
+import { CommonApi, isXmlToolCallDetectedError } from "./commonApi";
 import { logger } from "./logger";
 
 /**
@@ -201,9 +201,24 @@ export class HuggingFaceChatModelProvider implements LanguageModelChatProvider {
 			logger.debug("request.messages.origin", {
 				messages: messages,
 			});
+
+			// Maximum number of re-requests when an XML-formatted tool call is detected in a text
+			// response. Only applies to models with a non-empty xmlToolCallTags setting.
+			const maxXmlToolCallRetries = um?.xmlToolCallTags?.length
+				? Math.max(0, config.get<number>("oaicopilot.xmlToolCallRetry", 1))
+				: 0;
+			// Enable the text-buffering gate only while re-requests are enabled. With 0 configured
+			// re-requests XML tool calls are displayed as plain text (default behavior).
+			const xmlToolCallTags = maxXmlToolCallRetries > 0 ? um?.xmlToolCallTags : undefined;
+			let xmlToolCallAttempt = 0;
+
+			// Send the chat request once. A fresh API handler instance (with clean stream state)
+			// is created for every attempt, including XML tool-call re-requests.
+			const dispatchRequest = async (): Promise<void> => {
 			if (apiMode === "ollama") {
 				// Ollama native API mode
 				const ollamaApi = new OllamaApi(model.id);
+				ollamaApi.setXmlToolCallTags(xmlToolCallTags);
 				const ollamaMessages = ollamaApi.convertMessages(messages, modelConfig);
 
 				let ollamaRequestBody: OllamaRequestBody = {
@@ -244,6 +259,7 @@ export class HuggingFaceChatModelProvider implements LanguageModelChatProvider {
 			} else if (apiMode === "anthropic") {
 				// Anthropic API mode
 				const anthropicApi = new AnthropicApi(model.id, um?.cache_control !== false);
+				anthropicApi.setXmlToolCallTags(xmlToolCallTags);
 				const anthropicMessages = anthropicApi.convertMessages(messages, modelConfig);
 
 				// requestBody
@@ -287,6 +303,7 @@ export class HuggingFaceChatModelProvider implements LanguageModelChatProvider {
 			} else if (apiMode === "openai-responses") {
 				// OpenAI Responses API mode
 				const openaiResponsesApi = new OpenaiResponsesApi(model.id);
+				openaiResponsesApi.setXmlToolCallTags(xmlToolCallTags);
 				const normalizedBaseUrl = BASE_URL.replace(/\/+$/, "");
 				const statefulModelId = parsedModelId.baseId;
 
@@ -397,6 +414,7 @@ export class HuggingFaceChatModelProvider implements LanguageModelChatProvider {
 			} else if (apiMode === "gemini") {
 				// Gemini native API mode
 				const geminiApi = new GeminiApi(model.id, this._geminiToolCallMetaByCallId);
+				geminiApi.setXmlToolCallTags(xmlToolCallTags);
 				const geminiMessages = geminiApi.convertMessages(messages, modelConfig);
 
 				const systemParts: string[] = [];
@@ -458,6 +476,7 @@ export class HuggingFaceChatModelProvider implements LanguageModelChatProvider {
 			} else {
 				// OpenAI compatible API mode (default)
 				const openaiApi = new OpenaiApi(model.id);
+				openaiApi.setXmlToolCallTags(xmlToolCallTags);
 				const openaiMessages = openaiApi.convertMessages(messages, modelConfig);
 
 				// requestBody
@@ -494,6 +513,41 @@ export class HuggingFaceChatModelProvider implements LanguageModelChatProvider {
 					throw new Error("No response body from OAI Compatible API");
 				}
 				await openaiApi.processStreamingResponse(response.body, trackingProgress, token);
+			}
+			};
+
+			// Dispatch the request, re-sending it while an XML-formatted tool call keeps being
+			// detected (per-model xmlToolCallTags feature), up to oaicopilot.xmlToolCallRetry times.
+			while (true) {
+				try {
+					await dispatchRequest();
+					break;
+				} catch (err) {
+					if (!isXmlToolCallDetectedError(err)) {
+						throw err;
+					}
+					if (token.isCancellationRequested) {
+						// User cancelled: the buffered text was discarded; finish silently.
+						break;
+					}
+					if (xmlToolCallAttempt >= maxXmlToolCallRetries) {
+						throw err;
+					}
+					xmlToolCallAttempt++;
+					logger.info("xmlToolCall.retry", {
+						modelId: model.id,
+						attempt: xmlToolCallAttempt,
+						maxRetries: maxXmlToolCallRetries,
+					});
+					if (delayMs > 0) {
+						await new Promise<void>((resolve) => {
+							const timeout = setTimeout(() => {
+								clearTimeout(timeout);
+								resolve();
+							}, delayMs);
+						});
+					}
+				}
 			}
 		} catch (err) {
 			console.error("[OAI Compatible Model Provider] Chat request failed", {
@@ -564,7 +618,7 @@ export class HuggingFaceChatModelProvider implements LanguageModelChatProvider {
 	}
 }
 
-type OpenAIResponsesStatefulMarkerLocation = { marker: string; index: number };
+interface OpenAIResponsesStatefulMarkerLocation { marker: string; index: number }
 
 function createOpenAIResponsesStatefulMarkerPart(modelId: string, marker: string): vscode.LanguageModelDataPart {
 	const payload = `${modelId}\\${marker}`;

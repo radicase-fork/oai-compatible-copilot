@@ -973,6 +973,7 @@ export class GeminiApi extends CommonApi<GeminiChatMessage, GeminiGenerateConten
 								this._emittedBeginToolCallsHint = true;
 							}
 							progress.report(new vscode.LanguageModelToolCallPart(id, name, argsObj));
+							this.markToolCallPartsEmitted();
 						}
 					}
 
@@ -1008,12 +1009,13 @@ export class GeminiApi extends CommonApi<GeminiChatMessage, GeminiGenerateConten
 							pendingThoughtSoFar = "";
 							pendingThoughtSummarySoFar = "";
 							pendingThoughtSignature = "";
-							progress.report(new vscode.LanguageModelTextPart(delta));
-							this._hasEmittedAssistantText = true;
+							this.emitAssistantText(delta, progress);
 						}
 					}
 				}
 			}
+			// Resolve the XML tool-call gate at end of stream (may throw for re-request).
+			this.finalizeXmlToolCallGate(progress);
 			logger.debug("gemini.stream.done", { modelId });
 		} catch (e) {
 			console.error("[Gemini Provider] Streaming response error:", e);
